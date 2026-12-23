@@ -341,6 +341,8 @@ function getHistory(exName,sessions=5){if(WKS.length!==_ghCacheKey)_ghInvalidate
 function _getHistoryRaw(exName, sessions=8){
   const hist=[];
   for(const w of WKS){
+    // Exclude Deload sessions from normal working-weight history / progression
+    if(w.isDeload || w.mesoPhase === 'DELOAD') continue;
     // Only include finished workouts (or today's active one)
     const today=new Date().toISOString().split('T')[0];
     if(!w.finished && w.date!==today) continue;
@@ -618,7 +620,87 @@ function calcDecision(exName, numSets, profileId){
 function getRec(name, numSets, profileId) {
   var rec = calcDecision(name, numSets, profileId||ACTIVE_PROFILE||'hypertrophy');
   try {
-    // Use adaptive block deload instead of calendar-only
+    // Active, non-completed Mesocycle block takes priority over generic adaptive/calendar deload
+    var mesoCtx = (typeof getActiveMesoContext === 'function') ? getActiveMesoContext() : null;
+    if (mesoCtx) {
+      var rirLbl = (typeof formatMesoRirLabel === 'function') ? formatMesoRirLabel(mesoCtx.targetRIR) : mesoCtx.targetRIR;
+      var planRef = mesoCtx.block.name + ' · W' + mesoCtx.weekNum + '/' + mesoCtx.totalWeeks + ' · ' + (mesoCtx.isDeload ? 'Deload' : mesoCtx.phase) + ' · Ziel ' + rirLbl;
+
+      if (mesoCtx.isDeload) {
+        // Best-practice Coach-strip Deload suggestion (~80% / -20%) referencing the active meso plan
+        var baseKg = (rec && rec.kg > 0) ? rec.kg : 0;
+        if (!baseKg && typeof LW !== 'undefined' && Array.isArray(LW[name])) {
+          var lwNums = LW[name].map(function(v){ return parseFloat(v) || 0; }).filter(function(v){ return v > 0; });
+          if (lwNums.length) baseKg = Math.max.apply(null, lwNums);
+        }
+        if (baseKg > 0) {
+          var dlKg = (typeof calcMesoDeloadKg === 'function') ? calcMesoDeloadKg(baseKg) : Math.round(baseKg * 0.80 * 4) / 4;
+          var dlDelta = Math.round((dlKg - baseKg) * 10) / 10;
+          rec = Object.assign({}, rec, {
+            kg: dlKg,
+            baseKg: baseKg,
+            deltaKg: dlDelta,
+            suggestedReps: null,
+            action: 'deload',
+            color: 'b',
+            label: 'Deload → ' + dlKg + ' kg (−20 %)',
+            status: { c: 'b', tx: '🔄 Meso-Deload (' + planRef + '): Vorschlag ' + dlKg + ' kg (−20 %).' },
+            reason: 'Meso-Plan „' + mesoCtx.block.name + '“ (W' + mesoCtx.weekNum + '/' + mesoCtx.totalWeeks + ' · Deload): ~80 % von ' + baseKg + ' kg → ' + dlKg + ' kg bei ' + rirLbl + '.',
+            mesoPlanRef: planRef,
+            mesoPhase: 'DELOAD',
+            mesoTargetRIR: rirLbl,
+            mesoIsDeload: true
+          });
+        } else {
+          rec = Object.assign({}, rec, {
+            mesoPlanRef: planRef,
+            mesoPhase: 'DELOAD',
+            mesoTargetRIR: rirLbl,
+            mesoIsDeload: true
+          });
+        }
+        return rec;
+      }
+
+      if (mesoCtx.phase === 'MEV') {
+        // Intro week (~3 RIR): conservative — favor holding weight & clean technique over weight jumps
+        if ((rec.action === 'increase' || rec.action === 'plateau') && rec.kg > 0) {
+          var holdKg = (rec.deltaKg && rec.deltaKg > 0) ? Math.round((rec.kg - rec.deltaKg) * 4) / 4 : rec.kg;
+          rec = Object.assign({}, rec, {
+            action: 'hold',
+            kg: holdKg,
+            deltaKg: 0,
+            color: 'b',
+            label: 'Einstieg halten · ' + holdKg + ' kg',
+            status: { c: 'b', tx: '🎯 MEV-Einstieg (' + planRef + '): Gewicht bei ' + holdKg + ' kg halten, Fokus auf saubere Technik.' },
+            reason: 'MEV-Einstiegswoche (' + rirLbl + '): Gewicht bei ' + holdKg + ' kg stabil halten statt aggressiv zu steigern.',
+            mesoPlanRef: planRef,
+            mesoPhase: 'MEV',
+            mesoTargetRIR: rirLbl,
+            mesoIsDeload: false
+          });
+        } else {
+          rec = Object.assign({}, rec, {
+            mesoPlanRef: planRef,
+            mesoPhase: 'MEV',
+            mesoTargetRIR: rirLbl,
+            mesoIsDeload: false
+          });
+        }
+        return rec;
+      }
+
+      // MAV / MRV: normal Double Progression fully enabled + subtle plan & target-RIR reference
+      rec = Object.assign({}, rec, {
+        mesoPlanRef: planRef,
+        mesoPhase: mesoCtx.phase,
+        mesoTargetRIR: rirLbl,
+        mesoIsDeload: false
+      });
+      return rec;
+    }
+
+    // Fallback when no active meso block: existing adaptive / calendar deload logic
     var _useDeload = false;
     try { var _atb=getAdaptiveTrainingBlock(); _useDeload=(_atb.phase==='deload'); } catch(e) {}
     if (!_useDeload) { try { _useDeload = isDeloadWeek && isDeloadWeek(); } catch(e){} }
@@ -656,8 +738,11 @@ function uf(wid,eid,si,field,val){
   else{
     e.sets[si][field]=val;
     if(e.name){
-      if(field==='kg'){if(!LW[e.name])LW[e.name]=[];LW[e.name][si]=val;}
-      if(field==='reps'){if(!LR[e.name])LR[e.name]=[];LR[e.name][si]=val;}
+      var _isDlWk = (typeof isWorkoutDeload === 'function') ? isWorkoutDeload(w) : !!(w && (w.isDeload || w.mesoPhase === 'DELOAD'));
+      if(!_isDlWk){
+        if(field==='kg'){if(!LW[e.name])LW[e.name]=[];LW[e.name][si]=val;}
+        if(field==='reps'){if(!LR[e.name])LR[e.name]=[];LR[e.name][si]=val;}
+      }
       if(field==='rir'){e.sets[si].rir=val;}
       sm();
       const _rplan=[...PRESETS,...PLANS].find(p=>String(p.id)===String(wid));
@@ -768,8 +853,9 @@ function adjKg(wid, eid, si, delta){
   const cur = parseFloat(e.sets[si].kg)||0;
   const next = Math.max(0, Math.round((cur+delta)*4)/4);
   e.sets[si].kg = String(next);
-  // Update LW memory
-  if(e.name){ if(!LW[e.name])LW[e.name]=[]; LW[e.name][si]=String(next); sm(); }
+  // Update LW memory (skip during Deload so normal working weights remain intact)
+  var _isDlAdj = (typeof isWorkoutDeload === 'function') ? isWorkoutDeload(w) : !!(w && (w.isDeload || w.mesoPhase === 'DELOAD'));
+  if(e.name && !_isDlAdj){ if(!LW[e.name])LW[e.name]=[]; LW[e.name][si]=String(next); sm(); }
   sv();
   // Update input in DOM directly
   const _curSiKg=window._wmSetIdx&&window._wmSetIdx[eid]!==undefined
@@ -918,10 +1004,17 @@ function createWorkout(){
   var nameEl=document.getElementById('wk-name');
   var customName=nameEl&&nameEl.style.display!=='none'?nameEl.value.trim():'';
   var name=customName||(plan?plan.name:'Training');
-  var exercises=plan?plan.exercises.map(function(e){
-    return{id:Date.now()+Math.random(),name:e.name,sets:buildSets(e.name,+e.sets||3,e.reps||'')};
-  }):[];
-  WKS.unshift({id:Date.now(),name:name,date:date,exercises:exercises,planId:pid||null,startedAt:new Date().toISOString()});
+  var mesoCtx=(typeof getActiveMesoContext==='function')?getActiveMesoContext():null;
+  var exercises=plan
+    ? ((typeof buildMesoWorkoutExercises==='function')
+        ? buildMesoWorkoutExercises(plan.exercises, mesoCtx)
+        : plan.exercises.map(function(e){
+            return{id:Date.now()+Math.random(),name:e.name,sets:buildSets(e.name,+e.sets||3,e.reps||'')};
+          }))
+    : [];
+  var newWk={id:Date.now(),name:name,date:date,exercises:exercises,planId:pid||null,startedAt:new Date().toISOString()};
+  if(typeof attachMesoMetaToWorkout==='function') attachMesoMetaToWorkout(newWk, mesoCtx);
+  WKS.unshift(newWk);
   sv();
   closeModal('mo-wk');
   switchLogTab('today');
@@ -988,7 +1081,8 @@ try{
   clearAtbCache(); // Invalidate periodization cache
   switchTab('log');
   switchLogTab('history');
-  if(w&&w.exercises&&typeof showPlateauWarnings==='function')setTimeout(function(){showPlateauWarnings(w.exercises);},1500);
+  if(w&&w.exercises&&typeof showPlateauWarnings==='function'&&!(w.isDeload||w.mesoPhase==='DELOAD'))setTimeout(function(){showPlateauWarnings(w.exercises);},1500);
+  if(typeof maybePromptMesoWeekAdvance==='function')setTimeout(function(){maybePromptMesoWeekAdvance(wid);},600);
   setTimeout(function(){window._sessionPR=window._sessionPR||false;var newly=typeof checkMilestones==='function'?checkMilestones(wid):[];window._sessionPR=false;if(newly.length&&typeof showMilestoneModal==='function')showMilestoneModal(newly);},3000);
 
 }catch(e){console.error("finishWorkout error:",e);}
@@ -1936,9 +2030,22 @@ function wmBuildScreen(w, cur){
   const pwaCfg = getGymPwaCfg();
   if(pwaCfg.wakeLock && typeof acquireWakeLock==='function') acquireWakeLock();
 
-  // SMART AI recommendation — reuse buildCoachCard result but build compact strip
-  const showRec = rec && rec.kg && ['increase','deload','plateau'].includes(rec.action) && !(window._recApplied&&window._recApplied[e.id]);
-  const recText = showRec ? (rec.action==='increase'?'+'+Math.abs(rec.deltaKg||0)+' kg empfohlen':rec.action==='deload'?'Leichter: '+rec.kg+' kg':'Gewicht beibehalten') : '';
+  // Active Mesocycle info for header chip, set badge, Coach strip & RIR target
+  const mesoInfo = (typeof getWorkoutMesoInfo === 'function') ? getWorkoutMesoInfo(w) : null;
+  const mesoPhaseCls = mesoInfo ? ('phase-' + String(mesoInfo.phase || 'mav').toLowerCase()) : '';
+  const mesoRirDisplay = mesoInfo ? (typeof formatMesoRirLabel === 'function' ? formatMesoRirLabel(mesoInfo.targetRIR) : mesoInfo.targetRIR) : '';
+  const mesoChipText = mesoInfo
+    ? ('W' + mesoInfo.weekNum + '/' + mesoInfo.totalWeeks + ' · ' + (mesoInfo.isDeload ? 'Deload' : mesoInfo.phase) + ' · Ziel: ' + mesoRirDisplay)
+    : '';
+  const mesoSetBadge = (typeof getMesoSetBadgeText === 'function') ? getMesoSetBadgeText(e) : '';
+  const mesoSetBadgeCls = e.mesoPhase ? ('phase-' + String(e.mesoPhase).toLowerCase()) : mesoPhaseCls;
+
+  // SMART AI / Coach Strip recommendation (with Best-Practice Meso-Deload 1-click suggestion & plan ref)
+  const recApplied = !!(window._recApplied && window._recApplied[e.id]);
+  const isMesoDeloadRec = !!(rec && rec.mesoIsDeload && rec.kg > 0 && !recApplied);
+  const showRec = !isMesoDeloadRec && rec && rec.kg && ['increase','deload','plateau'].includes(rec.action) && !recApplied;
+  const showMesoHintOnly = !isMesoDeloadRec && !showRec && rec && rec.mesoPlanRef && !recApplied;
+  const recText = showRec ? (rec.action==='increase'?'+'+Math.abs(rec.deltaKg||0)+' kg empfohlen ('+rec.kg+' kg)':rec.action==='deload'?'Leichter: '+rec.kg+' kg':'Gewicht testen: '+rec.kg+' kg') : '';
   const eidSafe = String(e.id).replace(/'/g,"''");
 
   const isLast = cur === total-1;
@@ -1961,6 +2068,20 @@ function wmBuildScreen(w, cur){
     <div class="wm-progress-bar">
       <div class="wm-progress-fill" style="width:${progressPct}%"></div>
     </div>
+
+    ${mesoInfo ? `
+    <!-- ── Compact tappable Meso-Chip ── -->
+    <div class="wm-meso-chip-wrap">
+      <button type="button" class="wm-meso-chip ${mesoPhaseCls}" onclick="toggleWmMesoNote('wm-meso-note-${w.id}')" title="Wochen-Hinweis anzeigen">
+        <span class="wm-meso-dot"></span>
+        <span>${mesoChipText}</span>
+        <span class="wm-meso-caret">ⓘ</span>
+      </button>
+      <div class="wm-meso-note-drawer" id="wm-meso-note-${w.id}">
+        <div class="wm-meso-note-title">${escapeHtmlIt2(mesoInfo.blockName)}${mesoInfo.focusLabel ? ' · ' + escapeHtmlIt2(mesoInfo.focusLabel) : ''}</div>
+        <div class="wm-meso-note-body">${escapeHtmlIt2(mesoInfo.note || ('Woche ' + mesoInfo.weekNum + '/' + mesoInfo.totalWeeks + ' · Ziel: ' + mesoRirDisplay))}</div>
+      </div>
+    </div>` : ''}
 
     <!-- ── Exercise dots ── -->
     <div class="wm-dots">${dots}</div>
@@ -2017,24 +2138,43 @@ function wmBuildScreen(w, cur){
     </div>
     ${typeof renderInlineCuesHTML==='function' ? renderInlineCuesHTML('wk-'+e.id, e.name) : ''}
 
-    <!-- Context row: working set progress + last session -->
+    <!-- Context row: working set progress + meso set badge + last session -->
     <div class="wm-context-row">
       <span id="sp-${e.id}" class="wm-set-count">SÄTZE <span>${doneWorkCount}/${workSets.length}</span>${warmupCount>0?' <small style="color:var(--warn);font-weight:700">(+'+warmupCount+' W)</small>':''}</span>
+      ${mesoSetBadge ? `<span class="wm-meso-set-badge ${mesoSetBadgeCls}">${mesoSetBadge}</span>` : ''}
       <span style="flex:1"></span>
       <span class="wm-last-perf">${hist.length && hist[0].topSet ? (hist[0].topSet?hist[0].topSet.kg:'—')+'kg × '+(hist[0].topSet?hist[0].topSet.reps:'—') : 'Erstes Mal'}</span>
     </div>
 
-    <!-- ── SMART AI Recommendation (reuse existing rec data) ── -->
-    ${showRec ? `
-    <div class="wm-ai-strip">
-      <div style="flex:1">
-        <div class="wm-ai-label">SMART AI</div>
-        <div class="wm-ai-value">${recText}</div>
+    <!-- ── Coach / SMART AI Recommendation Strip (Best-Practice Meso-Deload + Plan Ref) ── -->
+    ${isMesoDeloadRec ? `
+    <div class="wm-ai-strip meso-deload-strip">
+      <div style="flex:1;min-width:0">
+        <div class="wm-ai-label">COACH · MESO-DELOAD</div>
+        <div class="wm-ai-value">Vorschlag: ${rec.kg} kg (−20 %)${rec.baseKg ? ' <span class="wm-ai-subkg">statt ' + rec.baseKg + ' kg</span>' : ''}</div>
+        <div class="wm-ai-plan-ref">📋 ${escapeHtmlIt2(rec.mesoPlanRef)}</div>
       </div>
-      <button class="wm-ai-apply" onclick="wmApplyRec(${w.id},'${eidSafe}',${si},${rec.kg},${rec.suggestedReps||'null'},this)">Übernehmen</button>
+      <button type="button" class="wm-ai-apply meso-deload-apply" onclick="wmApplyRec(${w.id},'${eidSafe}',${si},${rec.kg},null,this)">${rec.kg} kg übernehmen</button>
+    </div>
+    ` : showRec ? `
+    <div class="wm-ai-strip">
+      <div style="flex:1;min-width:0">
+        <div class="wm-ai-label">COACH · SMART AI</div>
+        <div class="wm-ai-value">${recText}</div>
+        ${rec.mesoPlanRef ? `<div class="wm-ai-plan-ref">📋 ${escapeHtmlIt2(rec.mesoPlanRef)}</div>` : ''}
+      </div>
+      <button type="button" class="wm-ai-apply" onclick="wmApplyRec(${w.id},'${eidSafe}',${si},${rec.kg},${rec.suggestedReps||'null'},this)">Übernehmen</button>
+    </div>
+    ` : showMesoHintOnly ? `
+    <div class="wm-ai-strip meso-info-strip">
+      <div style="flex:1;min-width:0">
+        <div class="wm-ai-label">COACH · MESO ${escapeHtmlIt2(rec.mesoPhase)}</div>
+        <div class="wm-ai-value">${rec.mesoPhase==='MEV' ? (rec.kg ? 'Einstieg halten (' + rec.kg + ' kg) · saubere Technik' : 'Einstiegswoche · saubere Technik') : (rec.mesoIsDeload ? 'Deload-Woche · leicht & kontrolliert' : 'Double Progression aktiv · Ziel ' + escapeHtmlIt2(rec.mesoTargetRIR))}</div>
+        <div class="wm-ai-plan-ref">📋 ${escapeHtmlIt2(rec.mesoPlanRef)}</div>
+      </div>
     </div>
     ` : `<div id="rd-${e.id}"></div>`}
-    ${showRec ? `<div id="rd-${e.id}" style="display:none">${buildCoachCard(rec, w.id, e.id, si)}</div>` : ''}
+    ${(showRec || isMesoDeloadRec) ? `<div id="rd-${e.id}" style="display:none">${buildCoachCard(rec, w.id, e.id, si)}</div>` : ''}
 
     <!-- ── Set chips ── -->
     <div class="wm-set-row" id="wm-chips-${e.id}">
@@ -2088,6 +2228,17 @@ function wmBuildScreen(w, cur){
           </div>
         </div>
       `}
+    </div>
+
+    <!-- ── Compact RIR Input with Meso Target-RIR Hint ── -->
+    <div class="wm-rir-row">
+      <label class="wm-rir-label" for="wm-rir-${e.id}">RIR</label>
+      <input class="wm-rir-input" id="wm-rir-${e.id}" type="number" min="0" max="5" step="0.5"
+        value="${s.rir!=null?s.rir:''}"
+        placeholder="${mesoRirDisplay ? 'Ziel: ' + mesoRirDisplay : 'RIR (0–5)'}"
+        inputmode="decimal"
+        oninput="uf(${w.id},'${eidSafe}',${si},'rir',this.value)">
+      ${mesoRirDisplay ? `<span class="wm-rir-target ${mesoPhaseCls}">Ziel: ${mesoRirDisplay}</span>` : `<span class="wm-rir-hint">Wdh in Reserve</span>`}
     </div>
 
     <!-- ── PRIMARY CTA: SATZ ABSCHLIESSEN ── -->
@@ -2199,6 +2350,11 @@ function wmRefreshExView(wid, e, forceSi){
     repsEl.oninput=function(){uf(wid,eid,si,'reps',this.value);if(typeof updateVelocityIndicator==='function')updateVelocityIndicator(e.name,kgEl&&kgEl.value,this.value,e.sets[si]&&e.sets[si].rir,eid);};
     repsEl.onkeydown=function(ev){if(ev.key==='Enter'){wmCompleteSet(wid,eid,si);this.blur();}};
   }
+  const rirEl=document.getElementById('wm-rir-'+eid);
+  if(rirEl){
+    rirEl.value=(s.rir!=null&&s.rir!=='')?s.rir:'';
+    rirEl.oninput=function(){uf(wid,eid,si,'rir',this.value);};
+  }
   // Counter (working sets + warm-up count)
   const spEl=document.getElementById('sp-'+eid);
   if(spEl){
@@ -2252,8 +2408,10 @@ function wmCompleteSet(wid, eid, si){
     // Read current input values
     const _kgEl=document.getElementById('wm-kg-'+eid);
     const _rpEl=document.getElementById('wm-reps-'+eid);
+    const _rirEl=document.getElementById('wm-rir-'+eid);
     if(_kgEl&&_kgEl.value) e.sets[si].kg=_kgEl.value;
     if(_rpEl&&_rpEl.value) e.sets[si].reps=_rpEl.value;
+    if(_rirEl&&_rirEl.value!=='') e.sets[si].rir=_rirEl.value;
     // Validate reps > 0 before saving
     const _reps=parseFloat(e.sets[si].reps);
     const _isTime=getExType&&getExType(e.name)==='time';
@@ -2267,9 +2425,10 @@ function wmCompleteSet(wid, eid, si){
   if(typeof unlockGymAudio==='function') unlockGymAudio();
   if(typeof acquireWakeLock==='function' && getGymPwaCfg().wakeLock) acquireWakeLock();
 
-  // Check PR — CRITICAL: exclude Warm-up ('W') sets
+  // Check PR — CRITICAL: exclude Warm-up ('W') sets and Deload workouts
   const _s=e.sets[si];
-  if(_s.kg && _s.reps && isWorkingSet(_s)){
+  const _isDlPr=(typeof isWorkoutDeload==='function')?isWorkoutDeload(w):!!(w&&(w.isDeload||w.mesoPhase==='DELOAD'));
+  if(!_isDlPr && _s.kg && _s.reps && isWorkingSet(_s)){
     const _pr=checkPR(e.name,_s.kg,_s.reps);
     if(_pr){showPRToast(e.name,_s.kg,_s.reps,_pr);window._sessionPR=true;}
   }
@@ -3642,13 +3801,19 @@ function startScheduledWk(schId, ds){
 
   const plans=[...PRESETS,...PLANS];
   const plan=plans.find(p=>String(p.id)===String(sch.planId));
-  const exercises=plan?plan.exercises.map(e=>({
-    id:Date.now()+Math.random(),
-    name:e.name,
-    sets:buildSets(e.name,+e.sets||3,e.reps||'')
-  })):[];
+  const mesoCtx=(typeof getActiveMesoContext==='function')?getActiveMesoContext():null;
+  const exercises=plan
+    ? ((typeof buildMesoWorkoutExercises==='function')
+        ? buildMesoWorkoutExercises(plan.exercises, mesoCtx)
+        : plan.exercises.map(e=>({
+            id:Date.now()+Math.random(),
+            name:e.name,
+            sets:buildSets(e.name,+e.sets||3,e.reps||'')
+          })))
+    : [];
 
   const wk={id:Date.now(),name:sch.planName||'Training',date:ds,exercises,finished:false,planId:sch.planId||null,startedAt:new Date().toISOString()};
+  if(typeof attachMesoMetaToWorkout==='function') attachMesoMetaToWorkout(wk, mesoCtx);
   WKS.unshift(wk);
 
   // Link real SCHEDULED entry (not generated repeat) to workout
@@ -3798,7 +3963,7 @@ function calcE1RM(kg, reps){
 function getBestE1RM(exName){
   // Returns {e1rm, kg, reps, date} of best set ever
   let best = 0, bestSet = null;
-  WKS.filter(w=>w.finished).forEach(w => {
+  WKS.filter(w=>w.finished && !w.isDeload && w.mesoPhase!=='DELOAD').forEach(w => {
     const ex = w.exercises.find(e => e.name === exName);
     if(!ex) return;
     ex.sets.filter(s=>s.done && isWorkingSet(s) && parseFloat(s.kg)>0 && parseInt(s.reps)>0).forEach(s => {
@@ -5514,13 +5679,22 @@ function wmApplyRec(wid, eid, si, kg, reps, btn){
   const w=WKS.find(x=>x.id==wid);
   const e=w&&w.exercises.find(x=>String(x.id)===String(eid));
   if(!e) return;
-  // Apply to ALL undone sets
+  // Apply to ALL open/uncompleted working sets (skip Warm-up 'W' sets)
+  const _isDlApply = (typeof isWorkoutDeload === 'function') ? isWorkoutDeload(w) : !!(w && (w.isDeload || w.mesoPhase === 'DELOAD'));
   e.sets.forEach((set,i)=>{
     if(set.done) return;
-    if(kg!=null){ set.kg=String(kg); if(e.name){if(!LW[e.name])LW[e.name]=[];LW[e.name][i]=String(kg);} }
-    if(reps!=null){ set.reps=String(reps); if(e.name){if(!LR[e.name])LR[e.name]=[];LR[e.name][i]=String(reps);} }
+    if(typeof isWorkingSet === 'function' && !isWorkingSet(set)) return;
+    if(kg!=null){
+      set.kg=String(kg);
+      if(e.name && !_isDlApply){if(!LW[e.name])LW[e.name]=[];LW[e.name][i]=String(kg);}
+    }
+    if(reps!=null){
+      set.reps=String(reps);
+      if(e.name && !_isDlApply){if(!LR[e.name])LR[e.name]=[];LR[e.name][i]=String(reps);}
+    }
   });
-  sv();sm();
+  sv();
+  if(!_isDlApply) sm();
   // Update visible inputs for current set
   const kgEl=document.getElementById('wm-kg-'+eid);
   if(kgEl&&kg!=null){kgEl.value=kg;kgEl.classList.remove('pf');}
@@ -5887,8 +6061,9 @@ function quickLog(wid,eid){
   var e=w&&w.exercises.find(function(x){return String(x.id)===String(eid);});
   if(!e)return;
   var def=getSmartDefaults(e.name,0);
-  e.sets.forEach(function(s,i){if(s.done)return;s.kg=String(def.kg);s.reps=String(def.reps);if(!LW[e.name])LW[e.name]=[];if(!LR[e.name])LR[e.name]=[];LW[e.name][i]=String(def.kg);LR[e.name][i]=String(def.reps);});
-  sm();sv();wmRefreshExView(wid,e);showToast("Quick-Log: "+def.kg+"kg x "+def.reps+" Wdh");
+  var _isDlQl = (typeof isWorkoutDeload === 'function') ? isWorkoutDeload(w) : !!(w && (w.isDeload || w.mesoPhase === 'DELOAD'));
+  e.sets.forEach(function(s,i){if(s.done)return;s.kg=String(def.kg);s.reps=String(def.reps);if(!_isDlQl){if(!LW[e.name])LW[e.name]=[];if(!LR[e.name])LR[e.name]=[];LW[e.name][i]=String(def.kg);LR[e.name][i]=String(def.reps);}});
+  if(!_isDlQl)sm();sv();wmRefreshExView(wid,e);showToast("Quick-Log: "+def.kg+"kg x "+def.reps+" Wdh");
 }
 
 function getProgressVelocity(exName,kg,reps,rir){

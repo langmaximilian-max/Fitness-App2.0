@@ -138,9 +138,22 @@ function _computeMesoWeekMetrics(block, weekNum) {
   var wks = (typeof WKS !== 'undefined' && Array.isArray(WKS)) ? WKS : [];
   var startYMD = _addDaysYMD(block.startDate, (weekNum - 1) * 7);
   var endYMD = _addDaysYMD(block.startDate, weekNum * 7 - 1);
+  var wkDef = block.weeks[weekNum - 1] || block.weeks[0];
+  var weekIsDeload = !!(wkDef && wkDef.isDeload);
 
+  // Prefer explicit meso metadata (mesoId + mesoWeek); fall back to date range for legacy workouts
   var matching = wks.filter(function(w) {
-    if (!w || !w.finished || !w.date) return false;
+    if (!w || !w.finished) return false;
+    var wIsDeload = !!(w.isDeload || w.mesoPhase === 'DELOAD');
+    if (w.mesoId) {
+      if (w.mesoId !== block.id) return false;
+      if (Number(w.mesoWeek) !== Number(weekNum)) return false;
+      if (!weekIsDeload && wIsDeload) return false;
+      return true;
+    }
+    // Legacy workout without mesoId: match by date range, excluding explicit deloads from working weeks
+    if (!w.date) return false;
+    if (!weekIsDeload && wIsDeload) return false;
     return w.date >= startYMD && w.date <= endYMD;
   });
 
@@ -164,6 +177,10 @@ function _computeMesoWeekMetrics(block, weekNum) {
           if (!exE1RM[ex.name] || e1 > exE1RM[ex.name]) exE1RM[ex.name] = e1;
         }
         var rpe = parseFloat(s.rpe);
+        if (!(rpe >= 5 && rpe <= 10) && s.rir !== '' && s.rir != null) {
+          var rirNum = parseFloat(s.rir);
+          if (!isNaN(rirNum) && rirNum >= 0 && rirNum <= 5) rpe = 10 - rirNum;
+        }
         if (rpe >= 5 && rpe <= 10) {
           rpeSum += rpe;
           rpeCount++;
@@ -174,7 +191,6 @@ function _computeMesoWeekMetrics(block, weekNum) {
 
   var e1Vals = Object.keys(exE1RM).map(function(k) { return exE1RM[k]; });
   var avgE1RM = e1Vals.length ? Math.round(e1Vals.reduce(function(a, b) { return a + b; }, 0) / e1Vals.length) : 0;
-  var wkDef = block.weeks[weekNum - 1] || block.weeks[0];
 
   return {
     week: weekNum,
@@ -186,7 +202,8 @@ function _computeMesoWeekMetrics(block, weekNum) {
     avgE1RM: avgE1RM,
     exE1RM: exE1RM,
     avgRPE: rpeCount ? Math.round((rpeSum / rpeCount) * 10) / 10 : null,
-    plannedRIR: wkDef ? wkDef.targetRIR : '2 RIR'
+    plannedRIR: wkDef ? wkDef.targetRIR : '2 RIR',
+    isDeload: weekIsDeload
   };
 }
 
@@ -479,4 +496,303 @@ function renderMesocycleSectionHTML() {
       ) : '') +
     '</div>'
   );
+}
+
+
+// ════════════════════════════════════════════════════════════════════════════
+// STRENGTHIQ — ITERATION 5: MESOCYCLE-TO-WORKOUT COUPLING
+// ════════════════════════════════════════════════════════════════════════════
+
+var _MESO_UPPER_MUSCLES = ['Brust', 'Rücken', 'Schulter', 'Bizeps', 'Trizeps', 'Unterarm'];
+var _MESO_LOWER_MUSCLES = ['Beine', 'Gesäß'];
+
+function getActiveMesoContext() {
+  var block = getActiveMesoBlock();
+  if (!block || block.completed || !Array.isArray(block.weeks) || !block.weeks.length) return null;
+  var idx = Math.max(0, Math.min(block.weeks.length - 1, (parseInt(block.currentWeek, 10) || 1) - 1));
+  var wk = block.weeks[idx];
+  if (!wk) return null;
+  var preset = MESO_FOCUS_PRESETS[block.focus] || MESO_FOCUS_PRESETS.hypertrophy;
+  return {
+    block: block,
+    week: wk,
+    weekNum: wk.week,
+    totalWeeks: block.length,
+    phase: wk.phase,
+    isDeload: !!wk.isDeload || wk.phase === 'DELOAD',
+    targetRIR: wk.targetRIR || '2 RIR',
+    rirNum: typeof wk.rirNum === 'number' ? wk.rirNum : 2,
+    note: wk.note || '',
+    focus: block.focus || 'hypertrophy',
+    focusLabel: preset.label
+  };
+}
+
+function isWorkoutDeload(w) {
+  return !!(w && (w.isDeload || w.mesoPhase === 'DELOAD'));
+}
+
+function formatMesoRirLabel(rirStr) {
+  return String(rirStr || '').replace(/\./g, ',');
+}
+
+function _getExerciseMuscleForMeso(exName) {
+  if (typeof EX_DB !== 'undefined' && Array.isArray(EX_DB)) {
+    var found = EX_DB.find(function(x) { return x && x.n === exName; });
+    if (found && found.m) return found.m;
+  }
+  return null;
+}
+
+function _isMesoFocusMatch(exName, focus) {
+  if (!focus || focus === 'hypertrophy' || focus === 'strength' || focus === 'fullbody') return true;
+  var m = _getExerciseMuscleForMeso(exName);
+  if (!m) return true;
+  if (focus === 'upper') return _MESO_UPPER_MUSCLES.indexOf(m) !== -1;
+  if (focus === 'lower') return _MESO_LOWER_MUSCLES.indexOf(m) !== -1;
+  return true;
+}
+
+function calcMesoScaledSets(exName, baseSets, mesoCtx) {
+  var base = Math.max(1, parseInt(baseSets, 10) || 3);
+  if (!mesoCtx) {
+    return { sets: base, baseSets: base, delta: 0, phase: null, badgeText: '' };
+  }
+  var phase = mesoCtx.phase;
+  var isDeload = !!mesoCtx.isDeload || phase === 'DELOAD';
+  var compound = (typeof isCompound === 'function') ? isCompound(exName) : true;
+  var focusMatch = _isMesoFocusMatch(exName, mesoCtx.focus);
+  var scaled = base;
+
+  if (isDeload) {
+    // Halve sets: 4->2, 3->2, 2->1, 1->1 (minimum 1, and >=2 when base >= 3)
+    scaled = base >= 3 ? Math.max(2, Math.floor(base / 2)) : 1;
+  } else if (phase === 'MEV') {
+    // Intro week: base set count from plan
+    scaled = base;
+  } else if (phase === 'MAV') {
+    // Moderate +1 set primarily on compound exercises matching focus; do not inflate small isolations
+    if (compound && focusMatch) {
+      scaled = Math.min(5, base + 1);
+    } else {
+      scaled = base;
+    }
+  } else if (phase === 'MRV') {
+    // Peak week: +1 to max +2 sets on focus compounds (capped at 5–6), conservative on isolations
+    var maxCap = mesoCtx.focus === 'strength' ? 5 : 6;
+    if (compound && focusMatch) {
+      var add = base <= 3 ? 2 : 1;
+      scaled = Math.min(maxCap, base + add);
+    } else if (compound) {
+      scaled = Math.min(5, base + 1);
+    } else {
+      // Small isolation: conservative max +1 only if focus matches and base <= 3 (cap at 4)
+      scaled = (focusMatch && base <= 3) ? Math.min(4, base + 1) : base;
+    }
+  }
+
+  var delta = scaled - base;
+  var badgeText = '';
+  if (isDeload && delta < 0) {
+    badgeText = '−50 % · Deload';
+  } else if (delta > 0) {
+    badgeText = '+' + delta + ' ' + (delta === 1 ? 'Satz' : 'Sätze') + ' · ' + phase;
+  } else if (delta < 0) {
+    badgeText = delta + ' ' + (delta === -1 ? 'Satz' : 'Sätze') + ' · ' + phase;
+  }
+
+  return {
+    sets: scaled,
+    baseSets: base,
+    delta: delta,
+    phase: phase,
+    badgeText: badgeText
+  };
+}
+
+function calcMesoDeloadKg(kg) {
+  var num = parseFloat(kg);
+  if (!num || num <= 0) return 0;
+  var target = num * 0.80;
+  var rounded;
+  if (num <= 20) {
+    rounded = Math.round(target * 2) / 2; // 0.5 kg increments for light weights
+  } else {
+    rounded = Math.round(target / 2.5) * 2.5; // 2.5 kg gym increments
+  }
+  if (rounded <= 0 || rounded >= num) {
+    rounded = Math.max(0.5, Math.round(target * 4) / 4);
+  }
+  return rounded;
+}
+
+function buildMesoWorkoutExercises(planExercises, mesoCtx) {
+  if (!Array.isArray(planExercises)) return [];
+  var ctx = (mesoCtx !== undefined) ? mesoCtx : getActiveMesoContext();
+  return planExercises.map(function(e) {
+    var baseSets = Math.max(1, parseInt(e.sets, 10) || 3);
+    var scaled = calcMesoScaledSets(e.name, baseSets, ctx);
+    var setsArr = (typeof buildSets === 'function')
+      ? buildSets(e.name, scaled.sets, e.reps || '')
+      : [];
+    var exObj = {
+      id: Date.now() + Math.random(),
+      name: e.name,
+      sets: setsArr
+    };
+    if (ctx) {
+      exObj.mesoBaseSets = scaled.baseSets;
+      exObj.mesoSetDelta = scaled.delta;
+      exObj.mesoPhase = ctx.phase;
+    }
+    return exObj;
+  });
+}
+
+function attachMesoMetaToWorkout(wk, mesoCtx) {
+  if (!wk) return wk;
+  var ctx = (mesoCtx !== undefined) ? mesoCtx : getActiveMesoContext();
+  if (!ctx) return wk;
+  wk.mesoId = ctx.block.id;
+  wk.mesoName = ctx.block.name;
+  wk.mesoWeek = ctx.weekNum;
+  wk.mesoTotalWeeks = ctx.totalWeeks;
+  wk.mesoPhase = ctx.phase;
+  wk.mesoTargetRIR = ctx.targetRIR;
+  wk.isDeload = !!ctx.isDeload;
+  return wk;
+}
+
+function getWorkoutMesoInfo(w) {
+  var activeCtx = getActiveMesoContext();
+  if (w && w.mesoPhase) {
+    var st = loadMesoState();
+    var blk = (st.blocks || []).find(function(b) { return b.id === w.mesoId; });
+    var wkObj = blk && Array.isArray(blk.weeks)
+      ? blk.weeks.find(function(x) { return Number(x.week) === Number(w.mesoWeek); })
+      : null;
+    return {
+      blockId: w.mesoId || (blk ? blk.id : null),
+      blockName: w.mesoName || (blk ? blk.name : 'Mesozyklus'),
+      weekNum: w.mesoWeek || (wkObj ? wkObj.week : 1),
+      totalWeeks: w.mesoTotalWeeks || (blk ? blk.length : 6),
+      phase: w.mesoPhase,
+      isDeload: !!(w.isDeload || w.mesoPhase === 'DELOAD'),
+      targetRIR: w.mesoTargetRIR || (wkObj ? wkObj.targetRIR : '2 RIR'),
+      note: wkObj ? wkObj.note : (activeCtx ? activeCtx.note : ''),
+      focusLabel: blk && MESO_FOCUS_PRESETS[blk.focus] ? MESO_FOCUS_PRESETS[blk.focus].label : ''
+    };
+  }
+  if (activeCtx) {
+    return {
+      blockId: activeCtx.block.id,
+      blockName: activeCtx.block.name,
+      weekNum: activeCtx.weekNum,
+      totalWeeks: activeCtx.totalWeeks,
+      phase: activeCtx.phase,
+      isDeload: activeCtx.isDeload,
+      targetRIR: activeCtx.targetRIR,
+      note: activeCtx.note,
+      focusLabel: activeCtx.focusLabel
+    };
+  }
+  return null;
+}
+
+function getMesoSetBadgeText(ex) {
+  if (!ex || !ex.mesoSetDelta || ex.mesoSetDelta === 0) return '';
+  var ph = ex.mesoPhase || '';
+  if (ph === 'DELOAD' && ex.mesoSetDelta < 0) return '−50 % · Deload';
+  if (ex.mesoSetDelta > 0) return '+' + ex.mesoSetDelta + ' ' + (ex.mesoSetDelta === 1 ? 'Satz' : 'Sätze') + (ph ? ' · ' + ph : '');
+  return ex.mesoSetDelta + ' ' + (ex.mesoSetDelta === -1 ? 'Satz' : 'Sätze') + (ph ? ' · ' + ph : '');
+}
+
+function toggleWmMesoNote(elId) {
+  var el = document.getElementById(elId);
+  if (!el) return;
+  el.classList.toggle('open');
+}
+
+// ── Post-Workout Optional Week-Advance Prompt (never auto-advances silently) ──
+var _mesoAdvancePending = null;
+
+function maybePromptMesoWeekAdvance(wid) {
+  var ctx = getActiveMesoContext();
+  if (!ctx) return null;
+  var isLastWeek = ctx.weekNum >= ctx.totalWeeks;
+  var nextWeek = isLastWeek ? null : ctx.weekNum + 1;
+  var nextWkObj = nextWeek && ctx.block.weeks ? ctx.block.weeks[nextWeek - 1] : null;
+  _mesoAdvancePending = {
+    wid: wid,
+    blockId: ctx.block.id,
+    blockName: ctx.block.name,
+    currentWeek: ctx.weekNum,
+    totalWeeks: ctx.totalWeeks,
+    phase: ctx.phase,
+    isLastWeek: isLastWeek,
+    nextWeek: nextWeek,
+    nextPhase: nextWkObj ? nextWkObj.phase : null
+  };
+  openMesoAdvancePrompt(_mesoAdvancePending);
+  return _mesoAdvancePending;
+}
+
+function openMesoAdvancePrompt(info) {
+  if (!info || typeof document === 'undefined' || !document.body) return;
+  var existing = document.getElementById('meso-advance-banner');
+  if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+
+  var title = info.isLastWeek
+    ? 'Meso-Block abschließen?'
+    : 'Woche ' + info.currentWeek + ' abschließen?';
+  var msg = info.isLastWeek
+    ? 'Du hast Woche ' + info.currentWeek + '/' + info.totalWeeks + ' (' + info.phase + ') von „' + info.blockName + '“ trainiert. Block jetzt als abgeschlossen markieren?'
+    : '„' + info.blockName + '“ · Woche ' + info.currentWeek + ' (' + info.phase + ') abschließen und zu Woche ' + info.nextWeek + ' (' + info.nextPhase + ') wechseln?';
+  var ctaLabel = info.isLastWeek
+    ? '✓ Block abschließen'
+    : 'Zu Woche ' + info.nextWeek + ' wechseln →';
+
+  var banner = document.createElement('div');
+  banner.id = 'meso-advance-banner';
+  banner.className = 'meso-adv-banner';
+  banner.innerHTML =
+    '<div class="meso-adv-top">' +
+      '<span class="meso-phase-badge phase-' + String(info.phase || 'mav').toLowerCase() + '">W' + info.currentWeek + '/' + info.totalWeeks + ' · ' + _mesoEsc(info.phase) + '</span>' +
+      '<button type="button" class="meso-adv-close" onclick="closeMesoAdvancePrompt()" aria-label="Schließen">✕</button>' +
+    '</div>' +
+    '<div class="meso-adv-title">' + _mesoEsc(title) + '</div>' +
+    '<div class="meso-adv-msg">' + _mesoEsc(msg) + '</div>' +
+    '<div class="meso-adv-actions">' +
+      '<button type="button" class="it4-btn-ghost" onclick="closeMesoAdvancePrompt()">Noch nicht</button>' +
+      '<button type="button" class="it4-btn-primary meso-adv-confirm" onclick="confirmMesoAdvancePrompt()">' + _mesoEsc(ctaLabel) + '</button>' +
+    '</div>';
+  document.body.appendChild(banner);
+}
+
+function closeMesoAdvancePrompt() {
+  _mesoAdvancePending = null;
+  if (typeof document === 'undefined') return;
+  var el = document.getElementById('meso-advance-banner');
+  if (el && el.parentNode) el.parentNode.removeChild(el);
+}
+
+function confirmMesoAdvancePrompt() {
+  var info = _mesoAdvancePending;
+  closeMesoAdvancePrompt();
+  if (!info) return;
+  var st = loadMesoState();
+  var b = (st.blocks || []).find(function(x) { return x.id === info.blockId; });
+  if (!b) return;
+  if (info.isLastWeek) {
+    b.completed = true;
+    b.currentWeek = b.length;
+    saveMesoState(st);
+    refreshMesocycleUI();
+    if (typeof showToast === 'function') showToast('🏁 Meso-Block „' + b.name + '“ abgeschlossen!');
+  } else {
+    b.currentWeek = info.nextWeek;
+    saveMesoState(st);
+    refreshMesocycleUI();
+    if (typeof showToast === 'function') showToast('✓ Gewechselt zu Woche ' + info.nextWeek + '/' + b.length + ' (' + info.nextPhase + ')');
+  }
 }

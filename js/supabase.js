@@ -241,10 +241,15 @@ function startWorkoutDirect(pid) {
   if (!plan) { openWkModal(); return; }
   var srcExs = (window._todayExOverride && window._todayExOverride.pid===String(pid))
     ? window._todayExOverride.exercises : plan.exercises;
-  var exercises = srcExs.map(function(e){
-    return {id:Date.now()+Math.random(), name:e.name, sets:buildSets(e.name,+e.sets||3,e.reps||'')};
-  });
-  WKS.unshift({id:Date.now(), name:plan.name, date:date, exercises:exercises, planId:pid, startedAt:new Date().toISOString()});
+  var mesoCtx = (typeof getActiveMesoContext === 'function') ? getActiveMesoContext() : null;
+  var exercises = (typeof buildMesoWorkoutExercises === 'function')
+    ? buildMesoWorkoutExercises(srcExs, mesoCtx)
+    : srcExs.map(function(e){
+        return {id:Date.now()+Math.random(), name:e.name, sets:buildSets(e.name,+e.sets||3,e.reps||'')};
+      });
+  var newWk = {id:Date.now(), name:plan.name, date:date, exercises:exercises, planId:pid, startedAt:new Date().toISOString()};
+  if (typeof attachMesoMetaToWorkout === 'function') attachMesoMetaToWorkout(newWk, mesoCtx);
+  WKS.unshift(newWk);
   sv(); window._todayExOverride=null;
   switchTab('log');
 }

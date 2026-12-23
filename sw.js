@@ -1,4 +1,4 @@
-const CACHE = 'strengthiq-v5';
+const CACHE = 'strengthiq-v6';
 const CORE_ASSETS = [
   './',
   './index.html',
