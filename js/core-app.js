@@ -320,8 +320,10 @@ function switchTab(t){
   });
   if(t==='stats') renderStats();
   if(t==='plans') renderPlans();
+  if(t!=='log'){ document.body.classList.remove('workout-active'); }
   if(t==='cal'){ calCursor=new Date(); renderCal(); }
   if(t==='log'){ setTimeout(()=>renderToday(), 0); }
+  if(typeof updateMiniWorkoutBar==='function') setTimeout(updateMiniWorkoutBar, 30);
 }
 function closeModal(id){
   var _cm=document.getElementById(id);
@@ -825,8 +827,12 @@ function addSet(wid, eid){
 function removeSet(wid, eid){
   const w=WKS.find(x=>x.id==wid), e=w&&w.exercises.find(e=>e.id==eid);
   if(!e||e.sets.length<=1) return;
+  const removedIdx = e.sets.length - 1;
+  const removedCopy = JSON.parse(JSON.stringify(e.sets[removedIdx]));
   e.sets.pop();
+  w._updatedAt = Date.now();
   sv(); refreshExBlock(wid, eid, e);
+  if(typeof showUndoToast==='function') showUndoToast('Satz gelöscht', { type:'set', wid:wid, eid:eid, index:removedIdx, data:removedCopy });
 }
 
 // Toggle set done — tap set number
@@ -1014,10 +1020,12 @@ function createWorkout(){
     : [];
   var newWk={id:Date.now(),name:name,date:date,exercises:exercises,planId:pid||null,startedAt:new Date().toISOString()};
   if(typeof attachMesoMetaToWorkout==='function') attachMesoMetaToWorkout(newWk, mesoCtx);
+  newWk._updatedAt = Date.now();
   WKS.unshift(newWk);
   sv();
   closeModal('mo-wk');
   switchLogTab('today');
+  if(typeof maybeOpenReadinessCheck==='function') setTimeout(function(){ maybeOpenReadinessCheck(newWk.id); }, 180);
 }
 
 function removeExFromWk(wid, eid) {
@@ -1029,13 +1037,14 @@ function removeExFromWk(wid, eid) {
   var idx = w.exercises.findIndex(function(e){ return String(e.id)===String(eid); });
   if (idx < 0) return;
   var name = w.exercises[idx].name;
-  showConfirm('Übung entfernen', '"' + name + '" aus dem Training entfernen?', function(){
-    w.exercises.splice(idx, 1);
-    if (!window._wmIdx) window._wmIdx = {};
-    window._wmIdx[wid] = Math.max(0, Math.min(idx, w.exercises.length - 1));
-    sv(); renderToday();
-    showToast('\u2713 ' + name + ' entfernt');
-  });
+  var removedCopy = JSON.parse(JSON.stringify(w.exercises[idx]));
+  w.exercises.splice(idx, 1);
+  if (!window._wmIdx) window._wmIdx = {};
+  window._wmIdx[wid] = Math.max(0, Math.min(idx, w.exercises.length - 1));
+  w._updatedAt = Date.now();
+  sv(); renderToday();
+  if(typeof showUndoToast==='function') showUndoToast('Übung „' + name + '“ gelöscht', { type:'exercise', wid:wid, index:idx, data:removedCopy });
+  else showToast('\u2713 ' + name + ' entfernt');
 }
 
 function addExToWk(wid){
@@ -1045,7 +1054,7 @@ function addExToWk(wid){
     sv();renderLog();
   });
 }
-function removeEx(wid,eid){const w=WKS.find(x=>x.id==wid);w.exercises=w.exercises.filter(e=>e.id!=eid);sv();renderLog();}
+function removeEx(wid,eid){const w=WKS.find(x=>x.id==wid);if(!w)return;const idx=w.exercises.findIndex(e=>e.id==eid);const removedCopy=idx>=0?JSON.parse(JSON.stringify(w.exercises[idx])):null;w.exercises=w.exercises.filter(e=>e.id!=eid);w._updatedAt=Date.now();sv();renderLog();if(removedCopy&&typeof showUndoToast==='function')showUndoToast('Übung „'+(removedCopy.name||'Übung')+'“ gelöscht',{type:'exercise',wid:wid,index:idx,data:removedCopy});}
 function delWk(wid){
   showConfirm('Training löschen?','Möchtest du dieses Training wirklich löschen?',()=>{
     WKS=WKS.filter(x=>x.id!=wid);
@@ -1887,8 +1896,10 @@ function switchLogTab(t){
   if(sh) sh.classList.toggle('active',t==='history');
   if(dt) dt.style.display=t==='today'?'':'none';
   if(dh) dh.style.display=t==='history'?'':'none';
+  if(t!=='today') document.body.classList.remove('workout-active');
   if(t==='today') renderToday();
   else renderHistory();
+  if(typeof updateMiniWorkoutBar==='function') setTimeout(updateMiniWorkoutBar, 30);
 }
 
 
@@ -2056,6 +2067,7 @@ function wmBuildScreen(w, cur){
     <div class="wm-header">
       <div class="wm-title">${w.name}</div>
       <span style="flex:1"></span>
+      <button type="button" class="wm-min-btn" onclick="minimizeActiveWorkout('stats')" title="Andere Tabs öffnen (Training läuft weiter)">⌄ Tabs</button>
       <button type="button" class="pwa-pill-hdr ${(pwaCfg.wakeLock||pwaCfg.sound||pwaCfg.vibrate)?'on':''}" onclick="openGymPwaModal()" title="Gym-PWA-Modus">⚡ Gym</button>
       <span style="font-size:0.6rem;font-weight:700;color:var(--muted);margin-right:8px">${cur+1} / ${total}</span>
       <span class="wm-live">
@@ -2131,6 +2143,10 @@ function wmBuildScreen(w, cur){
         <span class="tp-ico">⇄</span>
         <span>Alternative</span>
       </button>
+      <button type="button" class="wm-tool-pill" onclick="openInlineExHistoryDrawer('${(e.name||'').replace(/\\/g,'\\\\').replace(/'/g,"\\'")}')" title="Letzte 5 Sessions anzeigen">
+        <span class="tp-ico">📊</span>
+        <span>Verlauf</span>
+      </button>
       <button type="button" class="wm-tool-pill wm-tool-cues ${typeof isCuesOpen==='function'&&isCuesOpen('wk-'+e.id)?'active':''}" onclick="toggleWorkoutCues('wk-${eidSafe}','${(e.name||'').replace(/\\/g,'\\\\').replace(/'/g,"\\'")}')" title="Technik-Cues & Checkliste">
         <span class="tp-ico">📖</span>
         <span>Technik</span>
@@ -2145,6 +2161,9 @@ function wmBuildScreen(w, cur){
       <span style="flex:1"></span>
       <span class="wm-last-perf">${hist.length && hist[0].topSet ? (hist[0].topSet?hist[0].topSet.kg:'—')+'kg × '+(hist[0].topSet?hist[0].topSet.reps:'—') : 'Erstes Mal'}</span>
     </div>
+
+    <!-- ── Readiness Quick-Check Strip (Iteration 6) ── -->
+    ${typeof renderReadinessCoachHTML==='function' ? renderReadinessCoachHTML(w, e, rec) : ''}
 
     <!-- ── Coach / SMART AI Recommendation Strip (Best-Practice Meso-Deload + Plan Ref) ── -->
     ${isMesoDeloadRec ? `
@@ -2536,7 +2555,7 @@ function renderHistory(){
         +'<div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">'
           +'<span style="font-size:0.95rem;font-weight:700;color:var(--text);flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+w.name+'</span>'
           +(sc?'<span style="font-size:0.68rem;font-weight:800;color:'+gradeColor+';background:'+gradeColor+'18;border-radius:4px;padding:1px 6px;flex-shrink:0">'+sc.grade+'</span>':'')
-          +(w.finished?'<button onclick="event.stopPropagation();openRecapCardModal('+w.id+')" title="Recap-Card als PNG" style="background:none;border:none;color:var(--accent);font-size:0.84rem;cursor:pointer;padding:2px 4px;touch-action:manipulation;flex-shrink:0">📸</button>':'')+(w.note?'<button onclick="event.stopPropagation();openNoteModal('+w.id+')" style="background:none;border:none;color:var(--muted);font-size:0.78rem;cursor:pointer;padding:0;touch-action:manipulation;flex-shrink:0">📝</button>':'')
+          +(w.finished?'<button onclick="event.stopPropagation();openShareCardModal('+w.id+')" title="Share-Card (PNG)" style="background:none;border:none;color:var(--accent);font-size:0.84rem;cursor:pointer;padding:2px 4px;touch-action:manipulation;flex-shrink:0">📸</button>':'')+(w.note?'<button onclick="event.stopPropagation();openNoteModal('+w.id+')" style="background:none;border:none;color:var(--muted);font-size:0.78rem;cursor:pointer;padding:0;touch-action:manipulation;flex-shrink:0">📝</button>':'')
           +'<button onclick="event.stopPropagation();delWk('+w.id+')" style="background:none;border:none;color:var(--muted);cursor:pointer;padding:0;font-size:0.82rem;touch-action:manipulation;flex-shrink:0">🗑</button>'
         +'</div>'
         // Date + meta
@@ -2567,6 +2586,10 @@ function renderHistory(){
           }).join('')
           +'</div></div>';
       }).join('')
+      +'<div class="it6-export-row">'
+        +'<button type="button" class="it6-share-btn" onclick="event.stopPropagation();openShareCardModal('+w.id+')">📸 Share-Card</button>'
+        +'<button type="button" class="it6-fit-btn" onclick="event.stopPropagation();exportWorkoutToGarminFit('+w.id+')">⌚ Garmin .FIT exportieren</button>'
+      +'</div>'
     +'</div>'
   +'</div>';
 }
@@ -3214,6 +3237,9 @@ function renderStats(){
     html += '<div id="prog-chart-empty" style="padding:20px;text-align:center;color:var(--muted);font-size:0.82rem">Übung auswählen um den Verlauf zu sehen</div>';
     html += '</div></div>';
 
+    // ── Exercise Deep-Dive (Iteration 6) ─────────────────────
+    try { if (typeof renderDeepDiveEntryHTML === 'function') html += renderDeepDiveEntryHTML(); } catch(e) {}
+
     // ── Achievements ──────────────────────────────────────────
     try {
       html += '<div style="background:var(--card);border:1px solid var(--border);'
@@ -3378,12 +3404,7 @@ function renderPhotoTl(){
   tl.innerHTML=html;
 }
 
-// Service Worker deaktiviert für Stabilität — bestehende entfernen
-if('serviceWorker'in navigator){
-  navigator.serviceWorker.getRegistrations().then(regs=>{
-    regs.forEach(r=>r.unregister());
-  });
-}
+// Service Worker & PWA Update-Banner werden in js/iteration6.js initialisiert
 
 // ── ONBOARDING ──────────────────────────────────────────────────────────────
 let USERNAME = localStorage.getItem("tl_name")||"";
@@ -4719,7 +4740,10 @@ function buildWorkoutSummary(wid){
     </div>`;
   });
 
-  html += '<button type="button" class="recap-cta-btn" style="margin-top:14px;margin-bottom:0" onclick="openRecapCardModal('+w.id+')">📸 Recap-Card als Bild (PNG)</button>';
+  html += '<div class="it6-export-row" style="margin-top:14px">'
+       + '<button type="button" class="it6-share-btn" onclick="openShareCardModal('+w.id+')">📸 Share-Card</button>'
+       + '<button type="button" class="it6-fit-btn" onclick="exportWorkoutToGarminFit('+w.id+')">⌚ Garmin .FIT exportieren</button>'
+       + '</div>';
   html += '</div>';
   return html;
 }
@@ -5652,6 +5676,7 @@ function renderToday(){
       el.innerHTML=wmBuildScreen(w,cur);
       var _addBtn=document.getElementById('add-ex-'+w.id);
       if(_addBtn)(function(wid){_addBtn.onclick=function(){addExToWk(wid);};})(w.id);
+      if(typeof updateMiniWorkoutBar==='function') updateMiniWorkoutBar();
     } catch(err){
       console.error('Workout render error:',err);
       document.body.classList.remove('workout-active');
@@ -5662,6 +5687,7 @@ function renderToday(){
   // No active workout → restore nav + Today V2
   document.body.classList.remove('workout-active');
   safeRenderToday();
+  if(typeof updateMiniWorkoutBar==='function') updateMiniWorkoutBar();
 }
 
 
@@ -7498,7 +7524,10 @@ function _buildPostWorkoutHTML(d) {
         + 'border-radius:var(--r-md);padding:14px 16px;margin-bottom:12px">';
     // ── Shareable Recap-Card Button (Feature 6) ─────────────
   if(lastWk){
-    html += '<button type="button" class="recap-cta-btn" onclick="openRecapCardModal('+lastWk.id+')" style="margin-bottom:10px">📸 Recap-Card als Bild (PNG)</button>';
+    html += '<div class="it6-export-row" style="margin-bottom:10px">'
+         + '<button type="button" class="it6-share-btn" onclick="openShareCardModal('+lastWk.id+')">📸 Share-Card</button>'
+         + '<button type="button" class="it6-fit-btn" onclick="exportWorkoutToGarminFit('+lastWk.id+')">⌚ Garmin .FIT exportieren</button>'
+         + '</div>';
   }
 
   // ── Notiz Button ─────────────────────────────────────────

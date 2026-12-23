@@ -1,4 +1,4 @@
-const CACHE = 'strengthiq-v6';
+const CACHE = 'strengthiq-v7';
 const CORE_ASSETS = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const CORE_ASSETS = [
   './assets/strengthiq-logo.png',
   './css/styles.css',
   './css/iteration4.css',
+  './css/iteration6.css',
   './js/supabase.js',
   './js/exercises-data.js',
   './js/cues.js',
@@ -15,7 +16,9 @@ const CORE_ASSETS = [
   './js/mesocycle.js',
   './js/measurements-balance.js',
   './js/features-it2.js',
-  './js/core-app.js'
+  './js/garmin-fit.js',
+  './js/core-app.js',
+  './js/iteration6.js'
 ];
 const EXTERNAL_ASSETS = [
   'https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&display=swap',
@@ -27,8 +30,14 @@ self.addEventListener('install', e => {
     caches.open(CACHE).then(async cache => {
       await cache.addAll(CORE_ASSETS);
       await Promise.allSettled(EXTERNAL_ASSETS.map(url => cache.add(url)));
-    }).then(() => self.skipWaiting())
+    })
   );
+});
+
+self.addEventListener('message', e => {
+  if (e.data && e.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', e => {
@@ -50,7 +59,7 @@ self.addEventListener('fetch', e => {
     e.request.mode === 'navigate' ||
     (e.request.headers.get('accept') || '').includes('text/html');
 
-  // Network-first for HTML / navigation so GitHub Pages updates deploy immediately
+  // Network-first for HTML / navigation so updates deploy cleanly
   if (isHtmlNav) {
     e.respondWith(
       fetch(e.request)

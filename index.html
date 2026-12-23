@@ -19,6 +19,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="./css/styles.css">
 <link rel="stylesheet" href="./css/iteration4.css">
+<link rel="stylesheet" href="./css/iteration6.css">
 </head>
 <body>
 <div id="app-loading"><div class="app-loading-spinner"></div><div style="font-size:var(--text-small);color:var(--muted)">Smart AI Trainer</div></div>
@@ -47,6 +48,7 @@
       <span id="profile-label">Hypertrophie</span>
     </button>
   </div>
+  <button type="button" id="sync-status-pill" class="sync-status-pill sync-local" onclick="triggerManualSync()" title="Sync-Status"><span class="sync-dot"></span><span class="sync-lbl">Lokal</span></button>
   <div id="auth-status-chip" style="display:inline-flex"><div class="auth-chip" onclick="openAuthModal()">☁️ Anmelden</div></div>
   <button class="header-settings-btn" onclick="openGymModal()" title="Gym-Profil">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" width="20" height="20">
@@ -598,7 +600,9 @@
 <script src="./js/mesocycle.js"></script>
 <script src="./js/measurements-balance.js"></script>
 <script src="./js/features-it2.js"></script>
+<script src="./js/garmin-fit.js"></script>
 <script src="./js/core-app.js"></script>
+<script src="./js/iteration6.js"></script>
 
 <div id="mo-badge" class="mo" onclick="if(event.target===this)this.classList.remove('open')">
   <div class="md" style="max-height:70vh;overflow-y:auto"><div id="badge-modal-content"></div></div>
